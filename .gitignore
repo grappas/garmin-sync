@@ -1,0 +1,24 @@
+# Build output: build/linux (build-linux.sh), build/windows (build-windows.bat)
+build/
+# old layout, before build/
+dist/
+
+# PyInstaller spec files, if PyInstaller is ever run by hand
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+.claude/
