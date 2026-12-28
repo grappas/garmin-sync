@@ -6,11 +6,40 @@ Runs on Windows and Linux, with a Polish and English interface.
 
 ## Download
 
-Ready-made builds are on the [Releases](https://github.com/grappas/garmin-sync/releases) page:
+**[⬇ Latest release](https://github.com/grappas/garmin-sync/releases/latest)**: ready-made
+builds, nothing to install. Older versions are on the
+[Releases](https://github.com/grappas/garmin-sync/releases) page.
 
-- **Windows:** `GarminSync-windows-x64.exe`. A single file, no install.
-- **Linux:** `garmin-sync-linux-x86_64`. Built on NixOS; on other distributions,
-  build it yourself (see below) if it does not start.
+| System | File | Direct link |
+|---|---|---|
+| Windows 10/11 (64-bit) | `GarminSync-windows-x64.exe` | [download](https://github.com/grappas/garmin-sync/releases/latest/download/GarminSync-windows-x64.exe) |
+| Linux (x86_64) | `garmin-sync-linux-x86_64` | [download](https://github.com/grappas/garmin-sync/releases/latest/download/garmin-sync-linux-x86_64) |
+| Checksums | `SHA256SUMS.txt` | [download](https://github.com/grappas/garmin-sync/releases/latest/download/SHA256SUMS.txt) |
+
+### Windows
+1. Download `GarminSync-windows-x64.exe` and put it anywhere (e.g. on the Desktop).
+2. Double-click it. The app is not code-signed yet, so on first start Windows
+   SmartScreen may say *“Windows protected your PC”*: click **More info → Run anyway**.
+3. Continue with [Usage](#usage).
+
+### Linux
+1. Download `garmin-sync-linux-x86_64`, make it executable and run it:
+   ```
+   chmod +x garmin-sync-linux-x86_64
+   ./garmin-sync-linux-x86_64
+   ```
+2. For MTP devices (e.g. Edge 540, newer watches) install `kioclient` (KDE:
+   `kde-cli-tools`) or `gio` (GNOME: `glib2`/`libglib2.0-bin`). Older Garmins that
+   show up as a USB drive need nothing extra.
+3. The binary is built and tested on NixOS. If it does not start on your
+   distribution, run the app from source with `./run-linux.sh` or build it with
+   `./build-linux.sh` (see [Linux](#linux-1)).
+
+### Verify the download (optional)
+Put `SHA256SUMS.txt` next to the downloaded file and run:
+- Linux: `sha256sum --ignore-missing -c SHA256SUMS.txt`
+- Windows (PowerShell): `Get-FileHash .\GarminSync-windows-x64.exe` and compare
+  the hash with the line in `SHA256SUMS.txt`.
 
 ## Usage
 
