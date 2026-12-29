@@ -458,8 +458,13 @@ class LinuxDevices:
 
 _PS_DETECT = r"""
 [Console]::OutputEncoding=[Text.Encoding]::UTF8
-@(Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'USB\\VID_091E&PID_%'" |
-  Where-Object { $_.DeviceID -notmatch '&MI_' } | ForEach-Object { $_.Name }) | ConvertTo-Json -Compress
+$usb = @(Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'USB\\VID_091E&PID_%'" |
+  Where-Object { $_.DeviceID -notmatch '&MI_' } |
+  ForEach-Object { [pscustomobject]@{ name = $_.Name; id = $_.DeviceID } })
+# mass-storage Garmins (e.g. Instinct 2) show up as "USB Mass Storage Device"; the disk has the model
+$disks = @(Get-CimInstance Win32_DiskDrive -Filter "PNPDeviceID LIKE 'USBSTOR\\%VEN_GARMIN%'" |
+  ForEach-Object { $_.Model })
+ConvertTo-Json -Compress -Depth 3 -InputObject ([pscustomobject]@{ usb = $usb; disks = $disks })
 """
 
 _PS_FETCH = r"""
@@ -499,20 +504,37 @@ exit 3
 
 
 class WindowsDevices:
+    def __init__(self):
+        self.legacy: list[str] = []  # devices on Garmin's own USB protocol (no files)
+
     def _ps(self, script: str, *args: str) -> subprocess.CompletedProcess:
         return _run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                      "-Command", "& {" + script + "}", *args])
 
     def detect(self) -> list[str]:
         out = self._ps(_PS_DETECT).stdout.strip()
-        if not out:
-            return []
-        names = json.loads(out)
-        return [names] if isinstance(names, str) else [n for n in names if n]
+        data = json.loads(out) if out else {}
+        usb = data.get("usb") or []
+        usb = [usb] if isinstance(usb, dict) else usb
+        disks = data.get("disks") or []
+        disks = [disks] if isinstance(disks, str) else list(disks)
+        found, legacy = [], []
+        for dev in usb:
+            name = (dev.get("name") or "").strip()
+            if "garmin" not in name.lower() and disks:  # generic name: use the disk model
+                name = disks.pop(0).replace(" USB Device", "").strip()
+            name = name or "Garmin"
+            if "&PID_0003" in (dev.get("id") or "").upper():  # Garmin's proprietary protocol
+                legacy.append(name)
+            found.append(name)
+        self.legacy = legacy
+        return found
 
     def fetch(self, dest: Path) -> Path:
         r = self._ps(_PS_FETCH, str(dest))
         if r.returncode == 3:
+            if self.legacy and len(self.legacy) == len(self.detect()):
+                raise RuntimeError(t("err_legacy", names=", ".join(self.legacy)))
             raise RuntimeError(t("err_not_found"))
         if r.returncode != 0:
             if "TIMEOUT" in r.stderr:
