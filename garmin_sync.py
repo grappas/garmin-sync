@@ -65,6 +65,9 @@ TEXT = {
         "err_no_tool": "brak narzędzia MTP: zainstaluj kioclient (KDE) albo gio (GNOME)",
         "err_copy": "kopiowanie z urządzenia się nie udało",
         "err_copy_slow": "kopiowanie z urządzenia trwało zbyt długo",
+        "err_legacy": "{names} łączy się przez własnościowy protokół USB Garmina, który nie daje "
+                      "dostępu do plików. Jeśli zegarek ma w ustawieniach „Tryb USB” (System → "
+                      "Tryb USB), przełącz go na MTP albo „Pamięć masowa” i podłącz ponownie.",
         "err_not_found": "nie znalazłem sugestii treningu na urządzeniu (Garmin/Workouts/Guided). "
                          "Zsynchronizuj urządzenie z Garmin Connect.",
     },
@@ -97,6 +100,9 @@ TEXT = {
         "err_no_tool": "no MTP tool found: install kioclient (KDE) or gio (GNOME)",
         "err_copy": "copying from the device failed",
         "err_copy_slow": "copying from the device took too long",
+        "err_legacy": "{names} connects over Garmin's proprietary USB protocol, which gives no "
+                      "access to files. If the watch has a “USB Mode” setting (System → USB Mode), "
+                      "switch it to MTP or “Mass Storage” and reconnect.",
         "err_not_found": "no suggested workout found on the device (Garmin/Workouts/Guided). "
                          "Sync the device with Garmin Connect.",
     },
@@ -278,23 +284,57 @@ def _run(cmd: list[str], timeout=120) -> subprocess.CompletedProcess:
                           encoding="utf-8", errors="replace", **kw)
 
 
+# Suggested-workout files: Edge (adc_wrkt.fit), watches (dws-cy.fit = cycling,
+# dws-ru.fit = running, ...). Cycling first: the target is Zwift.
+FIT_PRIORITY = ("adc_wrkt", "dws-cy")
+
+
 def _pick_fit(names: list[str]) -> str | None:
-    fits = [n for n in names if n.lower().endswith(".fit")]
-    for n in fits:
-        if n.lower().startswith("adc_wrkt"):
-            return n
+    fits = sorted(n for n in names if n.lower().endswith(".fit"))
+    for prefix in FIT_PRIORITY:
+        for n in fits:
+            if n.lower().startswith(prefix):
+                return n
     return fits[0] if fits else None
 
 
 class LinuxDevices:
+    def __init__(self):
+        self.legacy: list[str] = []  # devices on Garmin's own USB protocol (no files)
+
     def detect(self) -> list[str]:
-        found = []
+        found, legacy = [], []
         for d in Path("/sys/bus/usb/devices").glob("*"):
             try:
-                if (d / "idVendor").read_text().strip() == GARMIN_VID:
-                    found.append((d / "product").read_text().strip())
+                if (d / "idVendor").read_text().strip() != GARMIN_VID:
+                    continue
+                pid = (d / "idProduct").read_text().strip()
             except OSError:
-                pass
+                continue
+            try:
+                name = (d / "product").read_text().strip()
+            except OSError:
+                name = ""
+            if not name:  # some devices report no USB name; mass storage has a model
+                for m in d.glob("*:*/host*/target*/*/model"):
+                    try:
+                        name = "Garmin " + m.read_text().strip()
+                        break
+                    except OSError:
+                        pass
+            name = name or f"Garmin ({GARMIN_VID}:{pid})"
+            classes = set()
+            for i in d.glob("*:*"):
+                try:
+                    classes.add((i / "bInterfaceClass").read_text().strip())
+                except OSError:
+                    pass
+            # 06 = MTP/still image, 08 = mass storage; only vendor-specific (ff) means
+            # Garmin's proprietary protocol, which gives no access to files
+            if classes and not classes & {"06", "08"}:
+                legacy.append(name)
+            found.append(name)
+        self.legacy = legacy
         return found
 
     # -- USB mass storage (older Garmins): a mounted drive with a GARMIN folder
@@ -308,7 +348,40 @@ class LinuxDevices:
             if mnt.startswith(("/run/media/", "/media/", "/mnt")):
                 yield Path(mnt)
 
+    def _mount_garmin_drives(self) -> list[str]:
+        """Mount unmounted Garmin USB drives with udisks (no root; desktops without
+        an automounter, e.g. Hyprland). Returns the block devices it mounted."""
+        if not shutil.which("udisksctl") or not shutil.which("lsblk"):
+            return []
+        try:
+            out = _run(["lsblk", "-J", "-o", "PATH,VENDOR,LABEL,MOUNTPOINT,TRAN,TYPE"]).stdout
+            devs = json.loads(out).get("blockdevices", [])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+        flat = []
+        for d in devs:
+            flat.append((d, d))
+            flat += [(c, d) for c in d.get("children") or []]
+        mounted = []
+        for d, parent in flat:
+            garmin = ((parent.get("vendor") or "").strip().lower() == "garmin"
+                      or (d.get("label") or "").upper() == "GARMIN")
+            if garmin and parent.get("tran") == "usb" and not d.get("mountpoint") \
+                    and d.get("type") in ("disk", "part") and not d.get("children"):
+                r = _run(["udisksctl", "mount", "-b", d["path"], "--no-user-interaction"])
+                if r.returncode == 0:
+                    mounted.append(d["path"])
+        return mounted
+
     def _from_drive(self, dest: Path) -> Path | None:
+        mounted = self._mount_garmin_drives()
+        try:
+            return self._copy_from_mounts(dest)
+        finally:
+            for dev in mounted:  # leave the device as we found it, safe to unplug
+                _run(["udisksctl", "unmount", "-b", dev, "--no-user-interaction"])
+
+    def _copy_from_mounts(self, dest: Path) -> Path | None:
         for mnt in self._mounts():
             for g in (mnt / "GARMIN", mnt / "Garmin"):
                 guided = g / "Workouts" / "Guided"
@@ -374,7 +447,10 @@ class LinuxDevices:
         return None
 
     def fetch(self, dest: Path) -> Path:
-        got = self._from_drive(dest) or self._from_mtp(dest)
+        got = self._from_drive(dest)
+        if not got and self.legacy and len(self.legacy) == len(self.detect()):
+            raise RuntimeError(t("err_legacy", names=", ".join(self.legacy)))
+        got = got or self._from_mtp(dest)
         if not got:
             raise RuntimeError(t("err_not_found"))
         return got
@@ -406,6 +482,7 @@ foreach ($dev in $sh.Namespace(17).Items()) {
     $gd = Child $w 'Guided'; if (-not $gd) { continue }
     $items = @($gd.Items() | Where-Object { -not $_.IsFolder })
     $item = $items | Where-Object { $_.Name -like 'adc_wrkt*' } | Select-Object -First 1
+    if (-not $item) { $item = $items | Where-Object { $_.Name -like 'dws-cy*' } | Select-Object -First 1 }
     if (-not $item) { $item = $items | Select-Object -First 1 }
     if (-not $item) { continue }
     $sh.Namespace($dest).CopyHere($item, 4 + 16 + 1024)
